@@ -258,6 +258,9 @@ function findXorValue(
   node: ESTree.Node,
   pool: Array<number>,
 ): { key: number; isDirect: boolean } | null {
+  const actualSet = pool[0];
+  const actualAlr = pool[0] ^ pool[1];
+  const actualYes = actualAlr ^ pool[2];
   let result: { key: number; isDirect: boolean } | null = null;
   function walk(n: ESTree.Node): void {
     if (result) return;
@@ -269,19 +272,37 @@ function findXorValue(
       const k1 = getPosition(n.callee.property);
       const k2 = getPosition(n.arguments[0]);
       const k3 = getPosition(n.arguments[1]);
-      if (
-        k1 !== null &&
-        k2 !== null &&
-        k3 !== null &&
-        (k1.val ^ k2.val) === pool[1] &&
-        (k2.val ^ k3.val) === pool[2]
-      ) {
-        if (!k1.isXor && !k2.isXor && !k3.isXor) {
-          result = { key: 0, isDirect: true };
+      if (k1 !== null && k2 !== null && k3 !== null) {
+        const pairs: [{ val: number; isXor: boolean }, number][] = [
+          [k1, actualSet],
+          [k2, actualAlr],
+          [k3, actualYes],
+        ];
+        let key: number | null = null;
+        let matched = true;
+        for (const [pos, actual] of pairs) {
+          if (!pos.isXor) {
+            if (pos.val !== actual) {
+              matched = false;
+              break;
+            }
+          } else {
+            const candidate = pos.val ^ actual;
+            if (key === null) {
+              key = candidate;
+            } else if (key !== candidate) {
+              matched = false;
+              break;
+            }
+          }
+        }
+        if (matched) {
+          result =
+            key === null
+              ? { key: 0, isDirect: true }
+              : { key, isDirect: false };
           return;
         }
-        result = { key: k1.val ^ pool[0], isDirect: false };
-        return;
       }
     }
     for (const child of Object.values(n)) {
