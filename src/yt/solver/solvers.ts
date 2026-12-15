@@ -1,16 +1,10 @@
-import { type ESTree, parse } from "meriyah";
 import { generate } from "astring";
-import { extract as extractSig } from "./sig.ts";
-import { extract as extractN } from "./n.ts";
-import { setupNodes } from "./setup.ts";
+import { type ESTree, parse } from "meriyah";
 
-const solversCache = new Map<
-  string,
-  {
-    n: ((val: string) => string) | null;
-    sig: ((val: string) => string) | null;
-  }
->();
+import type { DeepPartial } from "../../types.ts";
+import { generateArrowFunction, matchesStructure } from "../../utils.ts";
+import { extract, extractArray } from "./nsig.ts";
+import { setupNodes } from "./setup.ts";
 
 export function preprocessPlayer(data: string): string {
   const program = parse(data);
@@ -48,6 +42,7 @@ export function modifyPlayer(program: ESTree.Program) {
   const body = program.body;
 
   const block: ESTree.BlockStatement = (() => {
+    let block: ESTree.BlockStatement | null | undefined = null;
     switch (body.length) {
       case 1: {
         const func = body[0];
@@ -57,7 +52,7 @@ export function modifyPlayer(program: ESTree.Program) {
           func.expression.callee.type === "MemberExpression" &&
           func.expression.callee.object.type === "FunctionExpression"
         ) {
-          return func.expression.callee.object.body;
+          block = func.expression.callee.object.body;
         }
         break;
       }
@@ -68,28 +63,93 @@ export function modifyPlayer(program: ESTree.Program) {
           func.expression.type === "CallExpression" &&
           func.expression.callee.type === "FunctionExpression"
         ) {
-          const block = func.expression.callee.body;
+          block = func.expression.callee.body;
           // Skip `var window = this;`
-          block.body.splice(0, 1);
-          return block;
+          block?.body.splice(0, 1);
         }
         break;
       }
     }
-    throw "unexpected structure";
+    if (!block) {
+      throw "unexpected structure";
+    }
+    return block;
   })();
 
+  const prototypeHelpers = findPrototypeHelpers(block.body);
   block.body = block.body.filter((node: ESTree.Statement) => {
     if (node.type === "ExpressionStatement") {
-      if (node.expression.type === "AssignmentExpression") {
-        return true;
+      if (node.expression.type === "CallExpression") {
+        const call = node.expression;
+        return prototypeHelpers.some((identifier) =>
+          matchesStructure(call.callee, identifier),
+        );
       }
-      return node.expression.type === "Literal";
+      return (
+        node.expression.type === "AssignmentExpression" ||
+        node.expression.type === "Literal"
+      );
     }
     return true;
   });
 
   return block.body;
+}
+
+function findPrototypeHelpers(body: ESTree.Statement[]) {
+  const result: DeepPartial<any>[] = [];
+  for (const node of body) {
+    if (
+      node.type !== "ExpressionStatement" ||
+      node.expression.type !== "AssignmentExpression" ||
+      node.expression.right.type !== "FunctionExpression" ||
+      node.expression.left.type.endsWith("Pattern")
+    ) {
+      continue;
+    }
+    const func = node.expression.right;
+    for (const line of func.body?.body ?? []) {
+      if (
+        line.type === "ExpressionStatement" &&
+        line.expression.type === "AssignmentExpression" &&
+        line.expression.left.type === "MemberExpression" &&
+        line.expression.left.property.type === "Identifier" &&
+        line.expression.left.property.name === "prototype"
+      ) {
+        result.push(
+          makePrototypeHelpersIdentifier(
+            node.expression.left as ESTree.Expression,
+          ),
+        );
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function makePrototypeHelpersIdentifier(
+  member: ESTree.Expression | ESTree.PrivateIdentifier,
+): DeepPartial<any> {
+  if (member.type === "MemberExpression" && member.object.type !== "Super") {
+    const object = makePrototypeHelpersIdentifier(member.object);
+    const property = makePrototypeHelpersIdentifier(member.property);
+    if (!object || !property) {
+      return null;
+    }
+    return {
+      type: member.type,
+      object,
+      property,
+    };
+  }
+  if (member.type === "Identifier") {
+    return {
+      type: member.type,
+      name: member.name,
+    };
+  }
+  return null;
 }
 
 export function getSolutions(
@@ -99,319 +159,100 @@ export function getSolutions(
     n: [] as ESTree.ArrowFunctionExpression[],
     sig: [] as ESTree.ArrowFunctionExpression[],
   };
+  const pool = extractArray(statements);
   for (const statement of statements) {
-    const n = extractN(statement);
-    if (n) {
-      found.n.push(n);
-    }
-    const sig = extractSig(statement);
-    if (sig) {
-      found.sig.push(sig);
+    const result = extract(statement, pool, statements);
+    if (result) {
+      found.n.push(
+        makeSolver(result, {
+          type: "Identifier",
+          name: "n",
+        }),
+      );
+      found.sig.push(
+        makeSolver(result, {
+          type: "Identifier",
+          name: "sig",
+        }),
+      );
     }
   }
   return found;
+}
+
+function makeSolver(
+  result: ESTree.ArrowFunctionExpression,
+  ident: ESTree.Identifier,
+): ESTree.ArrowFunctionExpression {
+  return {
+    type: "ArrowFunctionExpression",
+    params: [ident],
+    body: {
+      type: "MemberExpression",
+      object: {
+        type: "CallExpression",
+        callee: result,
+        arguments: [
+          {
+            type: "ObjectExpression",
+            properties: [
+              {
+                type: "Property",
+                key: ident,
+                value: ident,
+                kind: "init",
+                computed: false,
+                method: false,
+                shorthand: true,
+              },
+            ],
+          },
+        ],
+        optional: false,
+      },
+      computed: false,
+      property: ident,
+      optional: false,
+    },
+    async: false,
+    expression: true,
+    generator: false,
+  };
 }
 
 export function getFromPrepared(code: string): {
   n: ((val: string) => string) | null;
   sig: ((val: string) => string) | null;
 } {
-  const existing = solversCache.get(code);
-  if (existing) {
-    return existing;
-  }
   const resultObj = { n: null, sig: null };
   Function("_result", code)(resultObj);
-  solversCache.set(code, resultObj);
   return resultObj;
 }
 
 function multiTry(
   generators: ESTree.ArrowFunctionExpression[],
 ): ESTree.ArrowFunctionExpression {
-  return {
-    type: "ArrowFunctionExpression",
-    params: [
-      {
-        type: "Identifier",
-        name: "_input",
-      },
-    ],
-    body: {
-      type: "BlockStatement",
-      body: [
-        {
-          type: "VariableDeclaration",
-          kind: "const",
-          declarations: [
-            {
-              type: "VariableDeclarator",
-              id: {
-                type: "Identifier",
-                name: "_results",
-              },
-              init: {
-                type: "NewExpression",
-                callee: {
-                  type: "Identifier",
-                  name: "Set",
-                },
-                arguments: [],
-              },
-            },
-          ],
-        },
-        {
-          type: "ForOfStatement",
-          left: {
-            type: "VariableDeclaration",
-            kind: "const",
-            declarations: [
-              {
-                type: "VariableDeclarator",
-                id: {
-                  type: "Identifier",
-                  name: "_generator",
-                },
-                init: null,
-              },
-            ],
-          },
-          right: {
-            type: "ArrayExpression",
-            elements: generators,
-          },
-          body: {
-            type: "BlockStatement",
-            body: [
-              {
-                type: "TryStatement",
-                block: {
-                  type: "BlockStatement",
-                  body: [
-                    {
-                      type: "ExpressionStatement",
-                      expression: {
-                        type: "CallExpression",
-                        callee: {
-                          type: "MemberExpression",
-                          object: {
-                            type: "Identifier",
-                            name: "_results",
-                          },
-                          computed: false,
-                          property: {
-                            type: "Identifier",
-                            name: "add",
-                          },
-                          optional: false,
-                        },
-                        arguments: [
-                          {
-                            type: "CallExpression",
-                            callee: {
-                              type: "Identifier",
-                              name: "_generator",
-                            },
-                            arguments: [
-                              {
-                                type: "Identifier",
-                                name: "_input",
-                              },
-                            ],
-                            optional: false,
-                          },
-                        ],
-                        optional: false,
-                      },
-                    },
-                  ],
-                },
-                handler: {
-                  type: "CatchClause",
-                  param: null,
-                  body: {
-                    type: "BlockStatement",
-                    body: [],
-                  },
-                },
-                finalizer: null,
-              },
-            ],
-          },
-          await: false,
-        },
-        {
-          type: "IfStatement",
-          test: {
-            type: "UnaryExpression",
-            operator: "!",
-            argument: {
-              type: "MemberExpression",
-              object: {
-                type: "Identifier",
-                name: "_results",
-              },
-              computed: false,
-              property: {
-                type: "Identifier",
-                name: "size",
-              },
-              optional: false,
-            },
-            prefix: true,
-          },
-          consequent: {
-            type: "BlockStatement",
-            body: [
-              {
-                type: "ThrowStatement",
-                argument: {
-                  type: "TemplateLiteral",
-                  expressions: [],
-                  quasis: [
-                    {
-                      type: "TemplateElement",
-                      value: {
-                        cooked: "no solutions",
-                        raw: "no solutions",
-                      },
-                      tail: true,
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-          alternate: null,
-        },
-        {
-          type: "IfStatement",
-          test: {
-            type: "BinaryExpression",
-            left: {
-              type: "MemberExpression",
-              object: {
-                type: "Identifier",
-                name: "_results",
-              },
-              computed: false,
-              property: {
-                type: "Identifier",
-                name: "size",
-              },
-              optional: false,
-            },
-            right: {
-              type: "Literal",
-              value: 1,
-            },
-            operator: "!==",
-          },
-          consequent: {
-            type: "BlockStatement",
-            body: [
-              {
-                type: "ThrowStatement",
-                argument: {
-                  type: "TemplateLiteral",
-                  expressions: [
-                    {
-                      type: "CallExpression",
-                      callee: {
-                        type: "MemberExpression",
-                        object: {
-                          type: "Identifier",
-                          name: "_results",
-                        },
-                        computed: false,
-                        property: {
-                          type: "Identifier",
-                          name: "join",
-                        },
-                        optional: false,
-                      },
-                      arguments: [
-                        {
-                          type: "Literal",
-                          value: ", ",
-                        },
-                      ],
-                      optional: false,
-                    },
-                  ],
-                  quasis: [
-                    {
-                      type: "TemplateElement",
-                      value: {
-                        cooked: "invalid solutions: ",
-                        raw: "invalid solutions: ",
-                      },
-                      tail: false,
-                    },
-                    {
-                      type: "TemplateElement",
-                      value: {
-                        cooked: "",
-                        raw: "",
-                      },
-                      tail: true,
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-          alternate: null,
-        },
-        {
-          type: "ReturnStatement",
-          argument: {
-            type: "MemberExpression",
-            object: {
-              type: "CallExpression",
-              callee: {
-                type: "MemberExpression",
-                object: {
-                  type: "CallExpression",
-                  callee: {
-                    type: "MemberExpression",
-                    object: {
-                      type: "Identifier",
-                      name: "_results",
-                    },
-                    computed: false,
-                    property: {
-                      type: "Identifier",
-                      name: "values",
-                    },
-                    optional: false,
-                  },
-                  arguments: [],
-                  optional: false,
-                },
-                computed: false,
-                property: {
-                  type: "Identifier",
-                  name: "next",
-                },
-                optional: false,
-              },
-              arguments: [],
-              optional: false,
-            },
-            computed: false,
-            property: {
-              type: "Identifier",
-              name: "value",
-            },
-            optional: false,
-          },
-        },
-      ],
-    },
-    async: false,
-    expression: false,
-    generator: false,
-  };
+  return generateArrowFunction(`
+(_input) => {
+  const _results = new Set();
+  const errors = [];
+  for (const _generator of ${generate({
+    type: "ArrayExpression",
+    elements: generators,
+  } as ESTree.Node)}) {
+    try {
+      _results.add(_generator(_input));
+    } catch (e) {
+      errors.push(e);
+    }
+  }
+  if (!_results.size) {
+    throw \`no solutions: \${errors.join(", ")}\`;
+  }
+  if (_results.size !== 1) {
+    throw \`invalid solutions: \${[..._results].map(x => JSON.stringify(x)).join(", ")}\`;
+  }
+  return _results.values().next().value;
+}
+`);
 }

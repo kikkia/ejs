@@ -1,15 +1,10 @@
 name: CI
 on:
   push:
-    branches:
-      - '**'
-    paths-ignore:
-      - 'README.md'
-      - 'LICENSE'
+    branches: ['**']
+  # This workflow contains required checks and needs to run for EVERY pull_request
   pull_request:
-    paths-ignore:
-      - 'README.md'
-      - 'LICENSE'
+    branches: ['**']
 
 permissions: {}
 
@@ -18,9 +13,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  ACTIONLINT_VERSION: "1.7.9"
-  ACTIONLINT_SHA256SUM: 233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4
-  ACTIONLINT_REPO: https://github.com/rhysd/actionlint
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256SUM: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  ACTIONLINT_REPO: rhysd/actionlint
+  GH_TELEMETRY: "false"
 
 jobs:
   actionlint:
@@ -29,26 +25,31 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
-        with:
-          python-version: "3.14"
+
       - name: Install requirements
         env:
+          GH_TOKEN: ${{ github.token }}
           ACTIONLINT_TARBALL: ${{ format('actionlint_{0}_linux_amd64.tar.gz', env.ACTIONLINT_VERSION) }}
         shell: bash
         run: |
           sudo apt -y install shellcheck
-          python -m pip install -U pyflakes
-          curl -LO "${ACTIONLINT_REPO}/releases/download/v${ACTIONLINT_VERSION}/${ACTIONLINT_TARBALL}"
+          gh release download \
+            --repo "${ACTIONLINT_REPO}" \
+            --pattern "${ACTIONLINT_TARBALL}" \
+            "v${ACTIONLINT_VERSION}"
+          gh attestation verify \
+            --repo "${ACTIONLINT_REPO}" \
+            "${ACTIONLINT_TARBALL}"
           printf '%s  %s' "${ACTIONLINT_SHA256SUM}" "${ACTIONLINT_TARBALL}" | sha256sum -c -
           tar xvzf "${ACTIONLINT_TARBALL}" actionlint
-          chmod +x actionlint
+          sudo install -D --mode=755 actionlint /usr/bin/
+
       - name: Run actionlint
         run: |
-          ./actionlint -color
+          actionlint -color
 
   zizmor:
     name: Audit workflows
@@ -57,79 +58,87 @@ jobs:
       actions: read  # Needed by zizmorcore/zizmor-action if repository is private
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Run zizmor
-        uses: zizmorcore/zizmor-action@e639db99335bc9038abc0e066dfcd72e23d26fb4  # v0.3.0
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
         with:
           advanced-security: false
           persona: pedantic
-          version: v1.19.0
 
-  ruff_format:
-    name: Ruff format check
+  py_format:
+    name: Python format check
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/ruff-action@57714a7c8a2e59f32539362ba31877a1957dded1  # v3.5.1
+
+      - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89  # v4.1.0
         with:
           args: "check --output-format github"
 
-  ruff_lint:
-    name: Ruff linting check
+  py_lint:
+    name: Python lint check
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/ruff-action@57714a7c8a2e59f32539362ba31877a1957dded1  # v3.5.1
+
+      - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89  # v4.1.0
         with:
           args: "format --check --diff"
 
-  prettier:
-    name: Prettier check
+  js_format:
+    name: JavaScript format check
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Deno v2.x (latest)
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           deno-version: v2.x
+
       - name: Install Deno requirements
         run: |
           deno install --frozen
-      - name: Run Prettier check
+
+      - name: Run format check
         run: |
           deno task fmt:check
 
-  eslint:
-    name: ESLint check
+  js_lint:
+    name: JavaScript lint check
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Deno v2.x (latest)
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           deno-version: v2.x
+
       - name: Install Deno requirements
         run: |
           deno install --frozen
-      - name: Run ESLint check
+
+      - name: Run lint check
         run: |
           deno task lint
 
@@ -142,32 +151,39 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-latest, windows-latest]
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', pypy-3.11]
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15', pypy-3.11, pypy-3.12]
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required for hatch-vcs versioning
           fetch-depth: 0
           persist-credentials: false
+
       - name: Install Deno v2.x (latest)
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           deno-version: v2.x
+
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
+          check-latest: true
+
       - name: Build project
         shell: bash
         run: |
           # `pip install -e` omits the force-included JS, so use `build` instead
           python -m pip install -U build
           python -m build
+
       - name: Unpack wheel (Linux)
         if: matrix.runner == 'ubuntu-latest'
         shell: bash
         run: |
           unzip -u dist/yt_dlp_ejs-*.whl "yt_dlp_ejs/*"
+
       - name: Unpack wheel (Windows)
         if: matrix.runner == 'windows-latest'
         shell: pwsh
@@ -175,6 +191,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           Expand-Archive -Path dist/yt_dlp_ejs-*.whl -DestinationPath ./ -Force
+
       - name: Run Python tests
         timeout-minutes: 5
         shell: bash
@@ -187,40 +204,55 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Deno v2.x (latest)
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           deno-version: v2.x
+
       - name: Install Deno requirements
         run: |
           deno install --frozen
+
       - name: Build control bundle
         run: |
           deno task bundle
+
       - name: Generate bundle hashes
         shell: bash
         run: |
           pushd dist
           sha256sum -- yt.solver.*.js | tee SHA2-256SUMS
           popd
+
       - name: Upload bundle hashes
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: bundle-hashes
           path: |
             dist/SHA2-256SUMS
           compression-level: 0
+
+      - name: Upload JS bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            dist/yt.solver.*.js
+          compression-level: 0
+
       - name: Cache player JS files
-        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
         with:
           path: |
             src/yt/solver/test/players
           key: test-player-js-${{ hashFiles('src/yt/solver/test/tests.ts') }}
+
       - name: Download player JS files
         timeout-minutes: 15
         run: |
@@ -231,12 +263,25 @@ jobs:
             --allow-net=www.youtube.com \
             --allow-sys=uid \
             src/yt/solver/test/download.ts
+
       - name: Upload player JS artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: player-js
           path: |
             src/yt/solver/test/players/*
+          compression-level: 0
+
+      - name: Export tests as JSON
+        run: |
+          deno eval 'import { tests } from "./src/yt/solver/test/tests.ts"; console.log(JSON.stringify(tests));' > tests.json
+
+      - name: Upload tests JSON
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tests-json
+          path: |
+            tests.json
           compression-level: 0
 
   pnpm_build:
@@ -246,25 +291,31 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required for hatch-vcs versioning
           fetch-depth: 0
           persist-credentials: false
+
       - name: Install pnpm
-        uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061  # v4.2.0
-        with:
-          version: 10
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
           # minimum supported version
-          python-version: "3.10"
+          version: "10.16.0"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          # minimum supported version
+          python-version: "3.11"
+
       - name: Install Python requirements
         run: |
           python -m pip install -U build
+
       - name: Test pnpm build
         run: |
           python -m build
+
       - name: Verify artifact contents
         shell: bash
         run: |
@@ -272,17 +323,21 @@ jobs:
           unzip -l dist/yt_dlp_ejs-*.whl | tee .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/core\.min\.js' .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/lib\.min\.js' .wheel_contents
+
       - name: Install pnpm requirements
         run: |
           pnpm install --frozen-lockfile
+
       - name: Bundle with pnpm
         run: |
           pnpm run bundle
+
       - name: Download bundle hashes
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: dist
           name: bundle-hashes
+
       - name: Verify bundle hashes
         run: |
           cd dist
@@ -294,13 +349,15 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # minimum supported version
-          python-version: "3.10"
+          python-version: "3.11"
+
       - name: Verify lockfile
         run: |
           python ./check.py
@@ -312,26 +369,31 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required for hatch-vcs versioning
           fetch-depth: 0
           persist-credentials: false
+
       - name: Install Deno
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           # minimum supported version
-          deno-version: "2.0.0"
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
+          deno-version: "2.3.0"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # minimum supported version
-          python-version: "3.10"
+          python-version: "3.11"
+
       - name: Install Python requirements
         run: |
           python -m pip install -U build
+
       - name: Test Deno build
         run: |
           python -m build
+
       - name: Verify artifact contents
         shell: bash
         run: |
@@ -339,17 +401,21 @@ jobs:
           unzip -l dist/yt_dlp_ejs-*.whl | tee .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/core\.min\.js' .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/lib\.min\.js' .wheel_contents
+
       - name: Install Deno requirements
         run: |
           deno install --frozen
+
       - name: Bundle with Deno
         run: |
           deno task bundle
+
       - name: Download bundle hashes
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: dist
           name: bundle-hashes
+
       - name: Verify bundle hashes
         run: |
           cd dist
@@ -362,29 +428,33 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Deno
-        uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb  # v2.0.3
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
           # minimum supported version
-          deno-version: "2.0.0"
+          deno-version: "2.3.0"
+
       - name: Install Deno requirements
         run: |
           deno install --frozen
+
       - name: Download player JS artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: src/yt/solver/test/players
           name: player-js
+
       - name: Run Deno tests
         run: |
           xargs -n 1 -P 10 deno test \
             --no-prompt \
             --no-check \
             --allow-read=src/yt/solver/test/players/ \
-            --filter <<<"$(printf -- '-%s-\n' main tcc tce es5 es6 tv tv_es6 phone es6_tcc es6_tce)"
+            --filter <<<"$(sed -nE 's/^  \["([^"]+).*/-\1-/p' src/yt/solver/test/tests.ts)"
 
   bun_build:
     name: Test Bun build
@@ -393,27 +463,32 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required for hatch-vcs versioning
           fetch-depth: 0
           persist-credentials: false
+
       - name: Install Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76  # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
           # minimum supported version
-          bun-version: "1.0.31"
+          bun-version: "1.2.11"
           no-cache: true
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # minimum supported version
-          python-version: "3.10"
+          python-version: "3.11"
+
       - name: Install Python requirements
         run: |
           python -m pip install -U build
+
       - name: Test Bun build
         run: |
           python -m build
+
       - name: Verify artifact contents
         shell: bash
         run: |
@@ -421,17 +496,21 @@ jobs:
           unzip -l dist/yt_dlp_ejs-*.whl | tee .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/core\.min\.js' .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/lib\.min\.js' .wheel_contents
+
       - name: Install Bun requirements
         run: |
           bun install --frozen-lockfile
+
       - name: Bundle with Bun
         run: |
           bun --bun run bundle
+
       - name: Download bundle hashes
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: dist
           name: bundle-hashes
+
       - name: Verify bundle hashes
         run: |
           cd dist
@@ -444,23 +523,27 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76  # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          # XXX: We support 1.0.31, but test suite requires 1.2.11+
+          # minimum supported version
           bun-version: "1.2.11"
           no-cache: true
+
       - name: Install Bun requirements
         run: |
           bun install --frozen-lockfile
+
       - name: Download player JS artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: src/yt/solver/test/players
           name: player-js
+
       - name: Run Bun tests
         run: |
           bun test
@@ -472,26 +555,31 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required for hatch-vcs versioning
           fetch-depth: 0
           persist-credentials: false
+
       - name: Install Node
-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f  # v6.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          # minimum supported major version
+          node-version: "22.x"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # minimum supported version
-          node-version: "20.0"
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548  # v6.1.0
-        with:
-          # minimum supported version
-          python-version: "3.10"
+          python-version: "3.11"
+
       - name: Install Python requirements
         run: |
           python -m pip install -U build
+
       - name: Test Node build
         run: |
           python -m build
+
       - name: Verify artifact contents
         shell: bash
         run: |
@@ -499,17 +587,21 @@ jobs:
           unzip -l dist/yt_dlp_ejs-*.whl | tee .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/core\.min\.js' .wheel_contents
           grep -q 'yt_dlp_ejs/yt/solver/lib\.min\.js' .wheel_contents
+
       - name: Install Node requirements
         run: |
           npm ci
+
       - name: Bundle with Node
         run: |
           npm run bundle
+
       - name: Download bundle hashes
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: dist
           name: bundle-hashes
+
       - name: Verify bundle hashes
         run: |
           cd dist
@@ -522,35 +614,105 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install Node
-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f  # v6.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          # XXX: We support 20.0, but test suite requires 22.18+
-          node-version: "22.18"
+          # minimum supported major version
+          node-version: "22.x"
+
       - name: Install Node requirements
         run: |
           npm ci
+
       - name: Download player JS artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: src/yt/solver/test/players
           name: player-js
+
       - name: Run Node tests
         run: |
           node --test
 
+  quickjs_tests:
+    name: Run QJS tests (${{ matrix.name }} ${{ matrix.version }})
+    needs: [prepare]
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: quickjs
+            version: "2026-06-04"
+            url: https://bellard.org/quickjs/binary_releases/quickjs-linux-x86_64-2026-06-04.zip
+            sha256sum: d98289c8ec9580eb206575c52c76693bc0fd6ce04ffac2dbd4f518b62a774938
+          - name: quickjs-ng
+            version: "0.18.0"
+            url: https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-linux-x86_64
+            sha256sum: 85ded23b9fabe8c1644fc40a8d2bbdd71157affcbd807359c618cc717ee24d7d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
+
+      - name: Install QuickJS
+        env:
+          QJS_NAME: ${{ matrix.name }}
+          QJS_URL: ${{ matrix.url }}
+          QJS_SHA256SUM: ${{ matrix.sha256sum }}
+        run: |
+          curl -fL "${QJS_URL}" -o "${QJS_NAME}"
+          printf '%s  %s' "${QJS_SHA256SUM}" "${QJS_NAME}" | sha256sum -c -
+          if [[ "${QJS_NAME}" == "quickjs" ]]; then
+            unzip "${QJS_NAME}" qjs
+          else
+            mv "${QJS_NAME}" qjs
+          fi
+          sudo install qjs /usr/local/bin/qjs
+          rm -f qjs "${QJS_NAME}"
+
+      - name: Download JS bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: dist
+          name: js-bundle
+
+      - name: Download player JS artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: src/yt/solver/test/players
+          name: player-js
+
+      - name: Download tests JSON
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: .
+          name: tests-json
+
+      - name: Run QuickJS tests
+        run: python qjs.py
+
   all_passed:
+    # Required check; do not change name
     name: all_passed
     needs:
       - actionlint
       - zizmor
-      - ruff_format
-      - ruff_lint
-      - prettier
-      - eslint
+      - py_format
+      - py_lint
+      - js_format
+      - js_lint
       - python_tests
       - pnpm_build
       - deno_lock_check
@@ -560,8 +722,8 @@ jobs:
       - bun_tests
       - node_build
       - node_tests
-    runs-on: ubuntu-latest
+      - quickjs_tests
+    runs-on: ubuntu-slim
     steps:
-      - name: All checks passed
-        run: |
-          echo "All checks passed!"
+      - run: |
+          true

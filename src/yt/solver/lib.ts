@@ -1,5 +1,7 @@
-import { parse } from "meriyah";
 import { generate } from "astring";
+import { parse } from "meriyah";
 
-export const meriyah = { parse };
-export const astring = { generate };
+export const lib = {
+  meriyah: { parse },
+  astring: { generate },
+};
